@@ -1,0 +1,121 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # BombVault 10.9.3, backup and disaster recovery for Docker
+    # containers, folders and files (Web UI, built-in SQLite,
+    # restic + rclone inside the image), packaged
+    # unmodified from the upstream author's Docker Hub image
+    # junkerderprovinz/bombvault:10.9.3, version-pinned for amd64
+    # and arm64 (pool 20261216aj, Docker Hub API). Licence:
+    # AGPL-3.0 (upstream LICENSE bundled verbatim as
+    # upstream-LICENSE.txt); BombVault is a project of Junker
+    # der Provinz. Single container; no external database.
+    image: junkerderprovinz/bombvault:10.9.3
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # A fixed hostname lets BombVault clear a stale restic lock
+    # left by its previous container right away instead of
+    # waiting 30 minutes after every recreate (upstream
+    # generic compose comment).
+    hostname: bombvault
+    # Data layout in the app data folder: /config holds the
+    # SQLite database, the TLS certificate, the restic cache
+    # and the generated APP_KEY file (see entrypoint below).
+    # Host Data is the TerraMaster app-data tree itself
+    # (/Volume1/DockerAppData), mounted read/write as
+    # /host/user: backup targets are limited to appdata, so
+    # any TOS app's data folder can be backed up, while the
+    # rest of the host filesystem stays out of reach. The
+    # "Host system config" preset (whole-filesystem mount) is
+    # deliberately NOT included. Deleting the app data folder
+    # deletes BombVault's settings and the generated key; the
+    # restic repositories themselves live where you put them
+    # (by default under Host Data) and survive.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/config
+      - /Volume1/DockerAppData:/host/user
+    # Web UI only: https://<NAS>:19300/ (3443 inside the
+    # container, HTTPS with a self-signed certificate out of
+    # the box). Plain HTTP on 3000 is for a TLS-terminating
+    # reverse proxy only and is NOT published. Use it only on
+    # a trusted LAN and never expose port 19300 to the
+    # internet: the browser will warn about the self-signed
+    # certificate, and no password is set by default (set one
+    # under Settings, Security; verified in upstream docs).
+    ports:
+      - "19300:3443"
+    # No secret is written in this file: the entrypoint
+    # wrapper generates APP_KEY on first start (see below).
+    # PLATFORM=generic avoids depending on Unraid marker
+    # files. HOST_SOURCE_ROOT=/host/user equals the
+    # HOST_MOUNT_ROOT default, so no path translation happens.
+    # HOME=/config (D18 prevention, 2026-12-18): with a
+    # non-root uid and no HOME set, services can resolve a
+    # data directory under "/" and fail with permission
+    # denied; pointing HOME at the app's own data folder
+    # keeps every home-relative path inside /config.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - PLATFORM=generic
+      - HOST_SOURCE_ROOT=/host/user
+      - HOME=/config
+      - BOMBVAULT_SELF_CONTAINER=__APP_ID__
+      - BOMBVAULT_SELF_CONTAINER=__APP_ID__
+    # Non-root (V1): runs as uid/gid 1000, never as root.
+    # Verified by a live boot test (chroot uid 1000): /config
+    # writable and folder backup works (research-687 §4).
+    user: "1000:1000"
+    # APP_KEY (review: 64 lowercase hex characters, the master
+    # key from which the restic repository password is
+    # derived) is never written in this file. On first start
+    # the wrapper generates one into /config/app-key.txt
+    # (mode 600) in the app data folder and exports it as
+    # APP_KEY, then execs the upstream entrypoint chain
+    # (tini -g -- bombvault) unchanged. On later starts the
+    # file is reused, so the key - and therefore every
+    # encrypted backup - stays stable across restarts and
+    # recreates. A file that already holds a valid 64-hex key
+    # is kept as-is, so an existing key (for example the one
+    # from a previous install, for the Emergency wizard) can
+    # be placed there before the first start. Keep the file
+    # secret: without this key, encrypted backups cannot be
+    # restored. The key is never printed to the log.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /config
+        if [ ! -s /config/app-key.txt ] || ! grep -Eq '^[0-9a-f]{64}$' /config/app-key.txt; then
+          od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > /config/app-key.txt
+          chmod 600 /config/app-key.txt
+        fi
+        APP_KEY=$(cat /config/app-key.txt)
+        export APP_KEY
+        exec /usr/bin/tini -g -- /usr/local/bin/bombvault
+    # No docker.sock mount in this draft (deliberate): the
+    # Docker socket is root-equivalent access to the host
+    # (upstream's own words) and has drawn F11 before
+    # (Watchtower). Without it, container stop / recreate
+    # backup and restore is unavailable; folder and file
+    # backup is the supported scope. Verified by a live boot
+    # test: the app starts without the socket and folder
+    # backup works (research-687 §4). Advanced users
+    # may add the mount themselves (see .lang / Remarks), at
+    # their own risk, on a trusted LAN only.
+    # Healthcheck: the image ships its own HEALTHCHECK with
+    # exactly this probe (Dockerfile, raw main): the binary
+    # checks its own /api/health, so no shell is needed.
+    # Timings below mirror the image's HEALTHCHECK verbatim.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/bombvault", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+x-app-meta:
+  web:
+    port: 19300
+    protocol: https
