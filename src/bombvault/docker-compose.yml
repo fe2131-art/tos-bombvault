@@ -61,7 +61,6 @@ services:
       - HOST_SOURCE_ROOT=/host/user
       - HOME=/config
       - BOMBVAULT_SELF_CONTAINER=__APP_ID__
-      - BOMBVAULT_SELF_CONTAINER=__APP_ID__
     # Non-root (V1): runs as uid/gid 1000, never as root.
     # Verified by a live boot test (chroot uid 1000): /config
     # writable and folder backup works (research-687 §4).
